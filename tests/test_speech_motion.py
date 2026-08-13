@@ -137,6 +137,7 @@ class ModelTest(unittest.TestCase):
         model.set_epoch(0)
         output = model({"examples": [example(0), example(1)]}, "cpu")
         output["loss"].backward()
+        self.assertTrue(output["motion_tokens"].is_floating_point())
         self.assertTrue(torch.isfinite(output["loss"]))
         self.assertIsNotNone(model.motion_decoder.weight.grad)
         self.assertIsNotNone(model.motion_embedding.weight.grad)

@@ -320,7 +320,9 @@ class SpeechTextToMotionLM(nn.Module):
             "motion_ce": motion_ce.detach(),
             "sync_loss": sync_loss.detach(),
             "motion_acc": self._accuracy(logits, packed.motion_targets).detach(),
-            "motion_tokens": (packed.motion_targets != IGNORE_ID).sum().detach(),
+            "motion_tokens": (
+                packed.motion_targets != IGNORE_ID
+            ).sum().detach().float(),
         }
 
     def _sync_loss(
