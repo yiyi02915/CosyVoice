@@ -138,6 +138,11 @@ PYTHON_BIN=/path/to/python \
 bash examples/speech_motion/cosyvoice2/train_emovoice.sh
 ```
 
+当前 `train.list`/`cv.list` 各只引用一个 JSONL，因此默认
+`NUM_WORKERS=0`。官方 `DataList` 在 list entry 数少于 worker 数时会复制 entry；
+此处设置多 worker 会让同一个 epoch 重复读取完整 JSONL。只有先把 manifest
+切成不少于 worker 数的独立 shard 后，才可提高 `NUM_WORKERS`。
+
 前 2 epoch 冻结 Qwen2 和完整 speech 路径，只训练 motion embedding/head、
 control 和 modality embedding；之后打开 Qwen2 rank-16 LoRA。speech tokenizer、
 speech embedding/head、FSQ tokenizer 始终冻结。

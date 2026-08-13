@@ -5,6 +5,7 @@ set -euo pipefail
 : "${PREPARED_DATA_DIR:?set PREPARED_DATA_DIR}"
 
 NUM_GPUS="${NUM_GPUS:-1}"
+NUM_WORKERS="${NUM_WORKERS:-0}"
 OUTPUT_DIR="${OUTPUT_DIR:-exp/speech_motion_stage1}"
 CHECKPOINT="${CHECKPOINT:-${PRETRAINED_MODEL_DIR}/llm.pt}"
 RECIPE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,6 +31,6 @@ python -m torch.distributed.run \
   --model_dir "${OUTPUT_DIR}" \
   --tensorboard_dir "${OUTPUT_DIR}/tensorboard" \
   --ddp.dist_backend nccl \
-  --num_workers 4 \
+  --num_workers "${NUM_WORKERS}" \
   --pin_memory \
   --use_amp
