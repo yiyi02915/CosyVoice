@@ -18,6 +18,8 @@ export PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 
 if git rev-parse HEAD >/dev/null 2>&1; then
   git rev-parse HEAD > "${OUTPUT_DIR}/code_commit.txt"
+elif test -f "${REPO_DIR}/DEPLOYED_COMMIT"; then
+  cp "${REPO_DIR}/DEPLOYED_COMMIT" "${OUTPUT_DIR}/code_commit.txt"
 fi
 cp "${CONTRACT}" "${OUTPUT_DIR}/motion_tokenizer_contract.json"
 cp "${PREPARED_DATA_DIR}/data_quality.json" "${OUTPUT_DIR}/data_quality.json"
