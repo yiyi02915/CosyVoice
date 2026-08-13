@@ -29,6 +29,7 @@ from torch.distributed.elastic.multiprocessing.errors import record
 
 from cosyvoice.utils.losses import DPOLoss
 from cosyvoice.utils.executor import Executor
+from cosyvoice.multimodal.motion_tokenizer import MotionTokenizerContract
 from cosyvoice.utils.train_utils import (
     init_distributed,
     init_dataset_and_dataloader,
@@ -49,6 +50,10 @@ def get_args():
     parser.add_argument('--train_data', required=True, help='train data file')
     parser.add_argument('--cv_data', required=True, help='cv data file')
     parser.add_argument('--qwen_pretrain_path', required=False, help='qwen pretrain path')
+    parser.add_argument('--motion_vocab_size', required=False, type=int,
+                        help='external coarse motion-token vocabulary size')
+    parser.add_argument('--motion_tokenizer_contract', required=False,
+                        help='offline motion tokenizer contract JSON')
     parser.add_argument('--onnx_path', required=False, help='onnx path, which is required for online feature extraction')
     parser.add_argument('--checkpoint', help='checkpoint model')
     parser.add_argument('--model_dir', required=True, help='save model dir')
@@ -97,7 +102,8 @@ def get_args():
 @record
 def main():
     args = get_args()
-    os.environ['onnx_path'] = args.onnx_path
+    if args.onnx_path is not None:
+        os.environ['onnx_path'] = args.onnx_path
     logging.basicConfig(level=logging.DEBUG,
                         format='%(asctime)s %(levelname)s %(message)s')
     # gan train has some special initialization logic
@@ -108,6 +114,14 @@ def main():
         override_dict.pop('hift')
     if args.qwen_pretrain_path is not None:
         override_dict['qwen_pretrain_path'] = args.qwen_pretrain_path
+    if args.motion_vocab_size is not None:
+        override_dict['motion_vocab_size'] = args.motion_vocab_size
+    if args.motion_tokenizer_contract is not None:
+        contract = MotionTokenizerContract.from_json(args.motion_tokenizer_contract)
+        if args.motion_vocab_size is not None:
+            contract.require_compatible(args.motion_vocab_size)
+        override_dict['motion_vocab_size'] = contract.vocab_size
+        override_dict['motion_tokenizer_contract'] = args.motion_tokenizer_contract
     with open(args.config, 'r') as f:
         configs = load_hyperpyyaml(f, overrides=override_dict)
     if gan is True:
@@ -178,6 +192,8 @@ def main():
     print('start step {} start epoch {}'.format(start_step, start_epoch))
 
     # Start training loop
+    early_stop_patience = int(info_dict.get('early_stop_patience', 0))
+    best_cv_loss, stale_epochs = float('inf'), 0
     for epoch in range(start_epoch + 1, info_dict['max_epoch']):
         executor.epoch = epoch
         train_dataset.set_epoch(epoch)
@@ -186,9 +202,24 @@ def main():
         if gan is True:
             executor.train_one_epoc_gan(model, optimizer, scheduler, optimizer_d, scheduler_d, train_data_loader, cv_data_loader,
                                         writer, info_dict, scaler, group_join)
+            cv_metrics = None
         else:
-            executor.train_one_epoc(model, optimizer, scheduler, train_data_loader, cv_data_loader, writer, info_dict, scaler, group_join, ref_model=ref_model)
+            cv_metrics = executor.train_one_epoc(model, optimizer, scheduler, train_data_loader, cv_data_loader, writer, info_dict, scaler, group_join, ref_model=ref_model)
         dist.destroy_process_group(group_join)
+        if early_stop_patience > 0 and cv_metrics is not None:
+            stop_tensor = torch.zeros(1, device=next(model.parameters()).device)
+            if dist.get_rank() == 0:
+                cv_loss = float(cv_metrics['loss'])
+                if cv_loss < best_cv_loss:
+                    best_cv_loss, stale_epochs = cv_loss, 0
+                else:
+                    stale_epochs += 1
+                if stale_epochs >= early_stop_patience:
+                    logging.info('early stopping after %d stale epochs', stale_epochs)
+                    stop_tensor.fill_(1)
+            dist.broadcast(stop_tensor, src=0)
+            if bool(stop_tensor.item()):
+                break
 
 
 if __name__ == '__main__':

@@ -1,0 +1,62 @@
+__set_seed1: !apply:random.seed [1986]
+__set_seed2: !apply:numpy.random.seed [1986]
+__set_seed3: !apply:torch.manual_seed [1986]
+__set_seed4: !apply:torch.cuda.manual_seed_all [1986]
+
+llm_input_size: 896
+llm_output_size: 896
+qwen_pretrain_path: ''
+motion_vocab_size: 1000
+motion_tokenizer_contract: ''
+
+llm: !new:cosyvoice.multimodal.speech_motion_lm.SpeechTextToMotionLM
+    llm_input_size: !ref <llm_input_size>
+    llm_output_size: !ref <llm_output_size>
+    speech_token_size: 6561
+    motion_vocab_size: !ref <motion_vocab_size>
+    stage1_warmup_epochs: 2
+    sync_weight: 0.1
+    sync_margin: 0.2
+    history_motion_dropout: 0.15
+    new_module_lr: 1.0e-4
+    lora_lr: 1.0e-5
+    lora_rank: 16
+    lora_alpha: 32
+    lora_dropout: 0.05
+    llm: !new:cosyvoice.llm.llm.Qwen2Encoder
+        pretrain_path: !ref <qwen_pretrain_path>
+    sampling: null
+
+flow: null
+hift: null
+hifigan: null
+
+speech_motion_opener: !name:cosyvoice.multimodal.speech_motion_processor.speech_motion_jsonl_opener
+    motion_tokenizer_contract: !ref <motion_tokenizer_contract>
+    max_frames: 750
+shuffle: !name:cosyvoice.dataset.processor.shuffle
+    shuffle_size: 1000
+batch: !name:cosyvoice.multimodal.speech_motion_processor.speech_motion_batch
+    max_slots_in_batch: 12000
+padding: !name:cosyvoice.multimodal.speech_motion_processor.speech_motion_padding
+
+data_pipeline: [
+    !ref <speech_motion_opener>,
+    !ref <shuffle>,
+    !ref <batch>,
+    !ref <padding>,
+]
+
+train_conf:
+    optim: adamw
+    optim_conf:
+        lr: 1.0e-5
+        weight_decay: 0.01
+    scheduler: constantlr
+    scheduler_conf: {}
+    max_epoch: 20
+    early_stop_patience: 3
+    grad_clip: 5
+    accum_grad: 2
+    log_interval: 20
+    save_per_step: -1

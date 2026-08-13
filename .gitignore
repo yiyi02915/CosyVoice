@@ -45,6 +45,9 @@ compile_commands.json
 *.wav
 *.m4a
 *.aac
+*.csv
+*.npy
+*.jsonl
 *.pt
 pretrained_models/*
 *_pb2_grpc.py

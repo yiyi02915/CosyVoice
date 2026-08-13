@@ -56,16 +56,17 @@ def init_dataset_and_dataloader(args, configs, gan, dpo):
     cv_dataset = Dataset(args.cv_data, data_pipeline=data_pipeline, mode='dev', gan=gan, dpo=dpo, shuffle=False, partition=False)
 
     # do not use persistent_workers=True, as whisper tokenizer opens tiktoken file each time when the for loop starts
-    train_data_loader = DataLoader(train_dataset,
-                                   batch_size=None,
-                                   pin_memory=args.pin_memory,
-                                   num_workers=args.num_workers,
-                                   prefetch_factor=args.prefetch)
-    cv_data_loader = DataLoader(cv_dataset,
-                                batch_size=None,
-                                pin_memory=args.pin_memory,
-                                num_workers=args.num_workers,
-                                prefetch_factor=args.prefetch)
+    dataloader_kwargs = {
+        'batch_size': None,
+        'pin_memory': args.pin_memory,
+        'num_workers': args.num_workers,
+    }
+    # PyTorch rejects prefetch_factor when num_workers == 0, which is the
+    # default and the safest setting for local Windows smoke runs.
+    if args.num_workers > 0:
+        dataloader_kwargs['prefetch_factor'] = args.prefetch
+    train_data_loader = DataLoader(train_dataset, **dataloader_kwargs)
+    cv_data_loader = DataLoader(cv_dataset, **dataloader_kwargs)
     return train_dataset, cv_dataset, train_data_loader, cv_data_loader
 
 
@@ -110,10 +111,15 @@ def wrap_cuda_model(args, model):
 
 def init_optimizer_and_scheduler(args, configs, model, gan):
     if gan is False:
+        raw_model = model.module if hasattr(model, 'module') else model
+        if hasattr(raw_model, 'parameter_groups'):
+            model_parameters = raw_model.parameter_groups()
+        else:
+            model_parameters = model.parameters()
         if configs['train_conf']['optim'] == 'adam':
-            optimizer = optim.Adam(model.parameters(), **configs['train_conf']['optim_conf'])
+            optimizer = optim.Adam(model_parameters, **configs['train_conf']['optim_conf'])
         elif configs['train_conf']['optim'] == 'adamw':
-            optimizer = optim.AdamW(model.parameters(), **configs['train_conf']['optim_conf'])
+            optimizer = optim.AdamW(model_parameters, **configs['train_conf']['optim_conf'])
         else:
             raise ValueError("unknown optimizer: " + configs['train_conf'])
 
@@ -138,7 +144,7 @@ def init_optimizer_and_scheduler(args, configs, model, gan):
                 model=model,
                 optimizer=None,
                 lr_scheduler=scheduler,
-                model_parameters=model.parameters())
+                model_parameters=model_parameters)
 
         optimizer_d, scheduler_d = None, None
 

@@ -45,6 +45,9 @@ class Executor:
         # A context manager to be used in conjunction with an instance of
         # torch.nn.parallel.DistributedDataParallel to be able to train
         # with uneven inputs across participating processes.
+        raw_model = model.module if hasattr(model, 'module') else model
+        if hasattr(raw_model, 'set_epoch'):
+            raw_model.set_epoch(self.epoch)
         model.train()
         if self.ref_model is not None:
             self.ref_model.eval()
@@ -83,7 +86,7 @@ class Executor:
                 if (batch_idx + 1) % info_dict["accum_grad"] == 0:
                     self.step += 1
         dist.barrier()
-        self.cv(model, cv_data_loader, writer, info_dict, on_batch_end=True)
+        return self.cv(model, cv_data_loader, writer, info_dict, on_batch_end=True)
 
     def train_one_epoc_gan(self, model, optimizer, scheduler, optimizer_d, scheduler_d, train_data_loader, cv_data_loader,
                            writer, info_dict, scaler, group_join):
@@ -174,3 +177,4 @@ class Executor:
         log_per_save(writer, info_dict)
         model_name = 'epoch_{}_whole'.format(self.epoch) if on_batch_end else 'epoch_{}_step_{}'.format(self.epoch, self.step + 1)
         save_model(model, model_name, info_dict)
+        return total_loss_dict
