@@ -144,9 +144,18 @@ class SpeechTextToMotionLM(nn.Module):
     def set_epoch(self, epoch: int) -> None:
         self.current_epoch = int(epoch)
         self._warmup = self.current_epoch < self.stage1_warmup_epochs
+        self._set_lora_active(not self._warmup)
+
+    def _set_lora_active(self, value: bool) -> None:
         for module in self.modules():
             if isinstance(module, LoRALinear):
-                module.active = not self._warmup
+                module.active = bool(value)
+
+    def enable_lora_for_inference(self) -> None:
+        """Enable trained adapters after loading a Stage 1 checkpoint."""
+
+        self._warmup = False
+        self._set_lora_active(True)
 
     def parameter_groups(self) -> List[Dict[str, Any]]:
         seen: set[int] = set()

@@ -32,6 +32,7 @@ class SpeechTextToMotionRuntime:
         if int(frame_rate) != 25:
             raise ValueError("Stage 1 runtime requires 25 FPS motion")
         self.lm = lm
+        self.lm.enable_lora_for_inference()
         self.text_tokenizer = text_tokenizer
         self.speech_tokenizer = speech_tokenizer
         self.motion_tokenizer = motion_tokenizer

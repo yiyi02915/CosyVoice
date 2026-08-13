@@ -175,6 +175,12 @@ class ModelTest(unittest.TestCase):
         model({"examples": [example()]}, "cpu")["loss"].backward()
         self.assertIsNotNone(model.llm.q_proj.lora_a.weight.grad)
 
+    def test_lora_can_be_enabled_for_inference(self):
+        model = self.make_model(DummyLoRABackbone(), lora=True)
+        self.assertFalse(model.llm.q_proj.active)
+        model.enable_lora_for_inference()
+        self.assertTrue(model.llm.q_proj.active)
+
     def test_autoregressive_generation_is_one_motion_per_speech(self):
         model = self.make_model().eval()
         token = model.generate_motion_tokens(
