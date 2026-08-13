@@ -94,6 +94,10 @@ def get_args():
                         default=60,
                         type=int,
                         help='timeout (in seconds) of cosyvoice_join.')
+    parser.add_argument('--max_epoch_override',
+                        default=None,
+                        type=int,
+                        help='override train_conf.max_epoch for smoke/debug runs')
     parser = deepspeed.add_config_arguments(parser)
     args = parser.parse_args()
     return args
@@ -127,6 +131,10 @@ def main():
     if gan is True:
         configs['train_conf'] = configs['train_conf_gan']
     configs['train_conf'].update(vars(args))
+    if args.max_epoch_override is not None:
+        if args.max_epoch_override < 1:
+            raise ValueError('--max_epoch_override must be positive')
+        configs['train_conf']['max_epoch'] = args.max_epoch_override
 
     # Init env for ddp
     init_distributed(args)
