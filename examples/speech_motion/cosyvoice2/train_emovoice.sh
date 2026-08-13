@@ -23,6 +23,9 @@ elif test -f "${REPO_DIR}/DEPLOYED_COMMIT"; then
 fi
 cp "${CONTRACT}" "${OUTPUT_DIR}/motion_tokenizer_contract.json"
 cp "${PREPARED_DATA_DIR}/data_quality.json" "${OUTPUT_DIR}/data_quality.json"
+if test -f "${PREPARED_DATA_DIR}/token_stats.json"; then
+  cp "${PREPARED_DATA_DIR}/token_stats.json" "${OUTPUT_DIR}/token_stats.json"
+fi
 
 "${PYTHON_BIN}" -m torch.distributed.run \
   --standalone \
