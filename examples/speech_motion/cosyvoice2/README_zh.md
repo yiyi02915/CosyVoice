@@ -101,6 +101,23 @@ python -m tools.prepare_speech_motion_stage1 \
 speech/motion 只允许差 0 或 1 帧并裁剪到公共长度；超过一帧即拒绝，不允许
 用未来帧填补。
 
+完整 EmoVoice 数据也可以使用可断点续跑脚本：
+
+```bash
+DATASET_ROOT=/path/to/EmoVoice-Face \
+PRETRAINED_MODEL_DIR=/path/to/CosyVoice2-0.5B \
+TOKENIZER_SOURCE=/path/to/Face_Tokenizer-main \
+TOKENIZER_CONFIG=/path/to/arkit_61d_causal_fsq.yaml \
+TOKENIZER_CHECKPOINT=/path/to/best.pt \
+EXTRA_PYTHONPATH=/path/to/isolate/tokenizer/dependencies \
+PYTHON_BIN=/path/to/python \
+bash examples/speech_motion/cosyvoice2/preprocess_emovoice.sh
+```
+
+脚本固定使用官方 CosyVoice2 speech tokenizer、25 FPS 单层 FSQ（每帧一个
+motion token），最后执行严格的 0–1 帧对齐检查。已存在且通过词表/长度校验
+的 `.npy` token 会被复用。
+
 ## 5. 训练
 
 ```bash
