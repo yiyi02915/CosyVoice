@@ -127,6 +127,17 @@ export OUTPUT_DIR=$PWD/exp/speech_motion_stage1
 NUM_GPUS=1 bash examples/speech_motion/cosyvoice2/run_local.sh
 ```
 
+完整 EmoVoice 数据建议使用会保存代码 commit、数据质量报告和 tokenizer
+contract 的入口：
+
+```bash
+PRETRAINED_MODEL_DIR=/path/to/CosyVoice2-0.5B \
+PREPARED_DATA_DIR=/path/to/emovoice_stage1/prepared \
+OUTPUT_DIR=exp/emovoice_speech_text_to_motion_stage1 \
+PYTHON_BIN=/path/to/python \
+bash examples/speech_motion/cosyvoice2/train_emovoice.sh
+```
+
 前 2 epoch 冻结 Qwen2 和完整 speech 路径，只训练 motion embedding/head、
 control 和 modality embedding；之后打开 Qwen2 rank-16 LoRA。speech tokenizer、
 speech embedding/head、FSQ tokenizer 始终冻结。
