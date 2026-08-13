@@ -146,9 +146,11 @@ def Dataset(data_list_file,
                        partition=partition)
     # map partial arg to padding func
     for i in range(1, len(data_pipeline)):
-        if data_pipeline[i].func.__name__ == 'compute_fbank' and gan is True:
+        pipeline_func = getattr(data_pipeline[i], 'func', data_pipeline[i])
+        pipeline_name = getattr(pipeline_func, '__name__', '')
+        if pipeline_name == 'compute_fbank' and gan is True:
             data_pipeline[i] = partial(data_pipeline[i], token_mel_ratio=0)
-        if data_pipeline[i].func.__name__ == 'padding':
+        if pipeline_name == 'padding':
             data_pipeline[i] = partial(data_pipeline[i], gan=gan, dpo=dpo)
     for func in data_pipeline:
         dataset = Processor(dataset, func, mode=mode)
