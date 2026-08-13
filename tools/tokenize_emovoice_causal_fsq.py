@@ -68,6 +68,12 @@ def main() -> None:
     parser.add_argument("--input-dim", type=int, choices=[52, 61], default=61)
     parser.add_argument("--version", default="emovoice-causal-fsq-v1")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Process only the first N records; zero processes the full manifest.",
+    )
     args = parser.parse_args()
 
     source = Path(args.input).resolve()
@@ -91,7 +97,10 @@ def main() -> None:
         raise RuntimeError("tokenizer did not expose a contract")
 
     with output.open("w", encoding="utf-8") as stream:
-        for index, source_record in enumerate(read_records(source)):
+        records = read_records(source)
+        if args.limit > 0:
+            records = records[: args.limit]
+        for index, source_record in enumerate(records):
             record = dict(source_record)
             record_id = str(record.get("id", record.get("key", f"row-{index}")))
             if "motion" in record:
@@ -115,24 +124,35 @@ def main() -> None:
                 raise ValueError(
                     f"{motion_path} must be [T,{args.input_dim}], got {motion.shape}"
                 )
-            token = tokenizer.encode_coarse(
-                torch.from_numpy(np.asarray(motion, dtype=np.float32)).unsqueeze(0)
-            )[0]
             digest = hashlib.sha1(
                 f"{index}:{record_id}".encode("utf-8")
             ).hexdigest()[:12]
             destination = token_dir / f"{digest}.motion_token.npy"
-            np.save(
-                destination,
-                token.cpu().numpy().astype(np.int64),
-                allow_pickle=False,
-            )
+            if destination.is_file():
+                token_array = np.load(destination, allow_pickle=False)
+                token_array = np.asarray(token_array, dtype=np.int64).reshape(-1)
+                if token_array.size != motion.shape[0]:
+                    raise ValueError(
+                        f"cached {destination} has {token_array.size} tokens for "
+                        f"{motion.shape[0]} motion frames"
+                    )
+                if token_array.min() < 0 or token_array.max() >= tokenizer.vocab_size:
+                    raise ValueError(f"cached {destination} is outside tokenizer vocab")
+            else:
+                token = tokenizer.encode_coarse(
+                    torch.from_numpy(
+                        np.asarray(motion, dtype=np.float32)
+                    ).unsqueeze(0)
+                )[0]
+                token_array = token.cpu().numpy().astype(np.int64)
+                np.save(destination, token_array, allow_pickle=False)
             record["id"] = record_id
             record["motion"] = str(motion_path)
             record["motion_token"] = str(destination)
             record["motion_vocab_size"] = tokenizer.vocab_size
             record["motion_tokenizer_contract_sha256"] = tokenizer.contract.sha256
             stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+            stream.flush()
 
     contract_path = output.parent / "motion_tokenizer_contract.json"
     contract_path.write_text(
