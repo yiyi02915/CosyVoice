@@ -13,6 +13,7 @@ from cosyvoice.multimodal.motion_tokenizer import (
     MotionTokenizerContract,
 )
 from cosyvoice.multimodal.speech_motion_lm import SpeechTextToMotionLM
+from cosyvoice.multimodal.motion_refiner import CausalMotionRefiner
 from cosyvoice.multimodal.speech_motion_processor import (
     speech_motion_jsonl_opener,
 )
@@ -86,12 +87,15 @@ def example(offset=0):
         "text_token": [1, 2, 3],
         "speech_token": [4, 5, 6, 7],
         "motion_token": [8, 9, 10, 11],
+        "motion_52": torch.linspace(0, 1, 4).view(4, 1).expand(4, 52).clone(),
+        "hubert_feature": torch.randn(4, 768),
+        "prosody": torch.randn(4, 4),
         "loss_scale": 1.0,
     }
 
 
 class SequenceTest(unittest.TestCase):
-    def test_only_motion_is_supervised_and_order_is_causal(self):
+    def test_three_frame_queries_are_supervised_and_history_is_causal(self):
         packed = pack_speech_motion_examples([example()], motion_vocab_size=32)
         targets = packed.motion_targets[0]
         self.assertEqual(
@@ -103,15 +107,16 @@ class SequenceTest(unittest.TestCase):
         ).item()
         self.assertEqual(
             packed.modalities[0, task + 1 :].tolist(),
-            [
-                int(SpeechMotionModality.SPEECH),
-                int(SpeechMotionModality.MOTION),
-            ]
-            * 3
-            + [int(SpeechMotionModality.SPEECH)],
+            [int(SpeechMotionModality.SPEECH)] * 3
+            + [int(SpeechMotionModality.QUERY)] * 3
+            + [int(SpeechMotionModality.MOTION)] * 3
+            + [int(SpeechMotionModality.SPEECH)]
+            + [int(SpeechMotionModality.QUERY)]
+            + [int(SpeechMotionModality.MOTION)],
         )
-        speech_positions = packed.modalities == int(SpeechMotionModality.SPEECH)
-        self.assertTrue(torch.all(packed.motion_targets[speech_positions] >= 0))
+        query_positions = packed.modalities == int(SpeechMotionModality.QUERY)
+        self.assertTrue(torch.all(packed.motion_targets[query_positions] >= 0))
+        self.assertTrue(torch.all(packed.motion_targets[~query_positions] == IGNORE_ID))
 
     def test_rejects_future_padding(self):
         value = example()
@@ -149,6 +154,9 @@ class ModelTest(unittest.TestCase):
         value = example()
         value["speech_token"] = list(range(4, 34))
         value["motion_token"] = [index % 32 for index in range(30)]
+        value["motion_52"] = torch.rand(30, 52)
+        value["hubert_feature"] = torch.rand(30, 768)
+        value["prosody"] = torch.rand(30, 4)
         output = model({"examples": [value]}, "cpu")
         self.assertTrue(torch.isfinite(output["sync_loss"]))
         self.assertGreaterEqual(float(output["sync_loss"]), 0.0)
@@ -243,9 +251,13 @@ class TokenizerAndRuntimeTest(unittest.TestCase):
             text_tokenizer=lambda text: [1, 2],
             speech_tokenizer=lambda speech: [3, 4, 5],
             motion_tokenizer=adapter,
+            audio_feature_extractor=lambda speech, frames: {
+                "hubert_feature": torch.zeros(frames, 768),
+                "prosody": torch.zeros(frames, 4),
+            },
         )
         chunks = list(runtime.generate_motion(torch.zeros(16000), "hello"))
-        self.assertEqual(chunks[0]["motion_chunk"].shape, (3, 61))
+        self.assertEqual(chunks[0]["motion_chunk"].shape, (3, 52))
         self.assertTrue(
             torch.allclose(
                 chunks[0]["timestamps"], torch.tensor([0.0, 0.04, 0.08])
@@ -267,6 +279,9 @@ class TokenizerAndRuntimeTest(unittest.TestCase):
                 "text_token": [1],
                 "speech_token": [2, 3, 4],
                 "motion_token": str(token_path),
+                "motion_52": np.zeros((3, 52), dtype=np.float32).tolist(),
+                "hubert_feature": np.zeros((3, 768), dtype=np.float32).tolist(),
+                "prosody": np.zeros((3, 4), dtype=np.float32).tolist(),
                 "motion_tokenizer_contract_sha256": self.contract().sha256,
             }
             manifest = root / "data.jsonl"
@@ -288,6 +303,23 @@ class TokenizerAndRuntimeTest(unittest.TestCase):
                     )
                 )
             )
+
+
+class RefinerTest(unittest.TestCase):
+    def test_refiner_is_causal_and_backward_is_finite(self):
+        model = CausalMotionRefiner(hubert_dim=8, qwen_dim=16, hidden_size=32)
+        decoded = torch.rand(2, 12, 52)
+        hubert = torch.rand(2, 12, 8)
+        prosody = torch.rand(2, 12, 4)
+        hidden = torch.rand(2, 12, 16)
+        first = model(decoded, hubert, prosody, hidden)
+        changed = decoded.clone()
+        changed[:, 8:] = torch.rand_like(changed[:, 8:])
+        second = model(changed, hubert, prosody, hidden)
+        self.assertTrue(torch.allclose(first[:, :8], second[:, :8]))
+        losses = model.losses(first, torch.rand_like(first))
+        losses["loss"].backward()
+        self.assertTrue(torch.isfinite(losses["loss"]))
 
 
 if __name__ == "__main__":

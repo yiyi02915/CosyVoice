@@ -7,6 +7,7 @@ set -euo pipefail
 NUM_GPUS="${NUM_GPUS:-1}"
 NUM_WORKERS="${NUM_WORKERS:-0}"
 OUTPUT_DIR="${OUTPUT_DIR:-exp/emovoice_speech_text_to_motion_stage1}"
+CHECKPOINT="${CHECKPOINT:-${PRETRAINED_MODEL_DIR}/llm.pt}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 RECIPE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${RECIPE_DIR}/../../.." && pwd)"
@@ -39,8 +40,10 @@ fi
   --cv_data "${PREPARED_DATA_DIR}/cv.list" \
   --qwen_pretrain_path "${PRETRAINED_MODEL_DIR}/CosyVoice-BlankEN" \
   --motion_tokenizer_contract "${CONTRACT}" \
+  --token_stats_path "${PREPARED_DATA_DIR}/token_stats.json" \
   --model llm \
-  --checkpoint "${PRETRAINED_MODEL_DIR}/llm.pt" \
+  --checkpoint "${CHECKPOINT}" \
+  --reset_training_state \
   --model_dir "${OUTPUT_DIR}" \
   --tensorboard_dir "${OUTPUT_DIR}/tensorboard" \
   --ddp.dist_backend nccl \

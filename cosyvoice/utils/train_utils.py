@@ -33,7 +33,7 @@ from torch.nn.utils import clip_grad_norm_
 from deepspeed.runtime.zero.stage_1_and_2 import estimate_zero2_model_states_mem_needs_all_live
 
 from cosyvoice.dataset.dataset import Dataset
-from cosyvoice.utils.scheduler import WarmupLR, NoamHoldAnnealing, ConstantLR
+from cosyvoice.utils.scheduler import WarmupLR, NoamHoldAnnealing, ConstantLR, CosineAnnealing
 
 
 def init_distributed(args):
@@ -132,6 +132,9 @@ def init_optimizer_and_scheduler(args, configs, model, gan):
         elif configs['train_conf']['scheduler'] == 'constantlr':
             scheduler_type = ConstantLR
             scheduler = ConstantLR(optimizer)
+        elif configs['train_conf']['scheduler'] == 'cosine':
+            scheduler_type = CosineAnnealing
+            scheduler = CosineAnnealing(optimizer, **configs['train_conf']['scheduler_conf'])
         else:
             raise ValueError("unknown scheduler: " + configs['train_conf'])
 
@@ -166,6 +169,9 @@ def init_optimizer_and_scheduler(args, configs, model, gan):
         elif configs['train_conf']['scheduler'] == 'constantlr':
             scheduler_type = ConstantLR
             scheduler = ConstantLR(optimizer)
+        elif configs['train_conf']['scheduler'] == 'cosine':
+            scheduler_type = CosineAnnealing
+            scheduler = CosineAnnealing(optimizer, **configs['train_conf']['scheduler_conf'])
         else:
             raise ValueError("unknown scheduler: " + configs['train_conf'])
 
