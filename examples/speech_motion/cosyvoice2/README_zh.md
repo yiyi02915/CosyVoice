@@ -92,6 +92,19 @@ bash examples/speech_motion/cosyvoice2/preprocess_emovoice.sh
 缓存；训练过程不加载或更新 HuBERT。FSQ tokenizer 同样只参与离线 token 化和
 推理解码，不进入优化器。
 
+如果 speech/motion token 已经准备完成，可跳过重复 token 化，直接缓存特征、验证
+manifest 并开始训练：
+
+```bash
+TOKENIZED_DATA_DIR=$PWD/data/emovoice_stage1 \
+PRETRAINED_MODEL_DIR=$PWD/pretrained_models/CosyVoice2-0.5B \
+CHECKPOINT=$PWD/exp/emovoice_speech_text_to_motion_stage1_run2/epoch_19_whole.pt \
+OUTPUT_DIR=$PWD/exp/emovoice_block_stage1 \
+PYTHON_BIN=/path/to/cosyvoice/bin/python \
+TORCH_HOME=/path/to/torch_cache \
+bash examples/speech_motion/cosyvoice2/train_from_tokenized.sh
+```
+
 ## 4. AR 训练
 
 总损失：
