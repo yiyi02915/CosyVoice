@@ -1,79 +1,107 @@
-# CosyVoice2 Stage 1：Text + Audio → 52D Motion
+# CosyVoice2 Stage 1：Speech + Text → Motion
 
-本任务使用完整文本和 25 Hz 音频条件生成前 52 维 ARKit 表情。现有 61D
-因果 FSQ tokenizer 保持冻结；其后 9 维在当前数据中恒为零，因此不参与训练、
-评估或输出。
+本训练任务建立语音与面部动作的因果对应关系：输入完整文本和按 25 Hz
+离散化的 CosyVoice2 speech token，逐帧自回归预测冻结 FSQ tokenizer 的
+motion token，最后由冻结的 FSQ decoder 恢复连续动作。
 
-## 1. 因果结构
+## 1. 模型因果结构
 
-每三个 40 ms 音频帧构成一个块：
-
-```text
-<BOS> text <TASK>
-[A1 A2 A3 Q1 Q2 Q3 M1 M2 M3]
-[A4 A5 A6 Q1 Q2 Q3 M4 M5 M6] ...
-```
-
-- `A` 是已知 CosyVoice2 speech token，并融合冻结 HuBERT 和 prosody。
-- `Q1/Q2/Q3` 在一次 Qwen forward 中并行预测当前三枚 FSQ motion token。
-- `M1/M2/M3` 只作为下一块的动作历史，不重复计算 loss。
-- 最早的动作最多读取两帧未来音频，算法 lookahead 固定为 80 ms。
-- 当前块的三个 query 全部位于当前块 motion 之前，不存在未来 motion 泄漏。
-- 尾块使用真实长度 mask，不补未来帧。
-
-每帧音频条件为：
+训练序列固定为：
 
 ```text
-CosyVoice speech embedding
-+ frozen facebook/hubert-base-ls960 feature
-+ [logF0, log-RMS, voiced, delta-RMS]
-+ gated full-text semantic vector
+<BOS> text tokens <TASK>
+A1 M1 A2 M2 ... AT MT
 ```
 
-文本以 30% 概率整体 dropout，音频不 dropout，避免模型只依赖文本。
+- `A_t` 是已知 speech token，不计算 speech loss。
+- `M_t` 是唯一预测目标。
+- 模型在 `A_t` 之后预测 `M_t`，可以看到当前语音和历史动作。
+- `M_t` 被送回 Qwen2 后才读入 `A_(t+1)`，不存在未来语音泄漏。
+- 文本提供语义/情绪条件，但主时间对应关系来自 25 Hz speech token。
+- 使用时间错位 5/12/25 帧的负样本同步损失，迫使 speech/motion 同时刻
+  表示比错位表示更接近。
+- 训练时随机遮蔽 15% 历史 motion 输入，降低模型只复制上一帧而忽略语音的
+  风险；验证和推理时不遮蔽。
 
-## 2. 数据契约
+## 2. 为什么首版使用 FSQ decoder，而不是 Flow Matching/VAE
 
-原始 EmoVoice 记录仍为：
+当前 tokenizer 是因果编码器 + FSQ + 因果 decoder，不是概率 VAE。AR 模型
+学习的是离散 token 分类；冻结 FSQ decoder 与这些 token 的语义严格对应，
+因此它是第一版最可验证的 decoder。Flow Matching 可以在以后用于连续残差
+细化，但会引入第二套生成目标，不能替代 motion-token CE 对音频—动作对应
+关系的验证。
+
+## 3. 标准训练记录
 
 ```json
 {
-  "key": "gpt4o_3_angry_verse",
+  "id": "gpt4o_3_angry_verse",
   "text": "The storm clouds GATHERED ferociously over the horizon.",
-  "emotion": "angry",
-  "wav_path": "angry/gpt4o_3_angry_verse.wav",
-  "motion_path": "angry/gpt4o_3_angry_verse_25HZ.csv"
-}
-```
-
-离线准备后的训练记录增加：
-
-```json
-{
   "text_token": [1, 2],
-  "speech_token": [1553, 1029],
-  "motion_token": [267, 458],
-  "motion_52": "/path/item.motion52.npy",
-  "hubert_feature": "/path/item.hubert.npy",
-  "prosody": "/path/item.prosody.npy",
-  "loss_scale": 1.5,
+  "speech_token": "/path/item.speech_token.npy",
+  "motion_token": "/path/item.motion_token.npy",
   "motion_tokenizer_contract_sha256": "..."
 }
 ```
 
-规则：
+训练过程中不加载 motion tokenizer；token 必须预先生成，并通过包含 config、
+checkpoint SHA-256、词表、输入维度、25 FPS 和每帧一 token 的 contract 验证。
 
-- speech、motion token、HuBERT、prosody、motion52 只允许相差一帧并裁剪。
-- 差异超过一帧直接拒绝，不进行未来填补。
-- 训练随机裁剪 96 帧，并提供最多 24 枚裁剪点之前的 motion history。
-- CV 使用确定性的中心裁剪。
-- 训练集按 emotion 做逆平方根加权；各情绪动作能量最高四分位再乘 1.5。
-- `token_stats.json` 保存完整 1000 类计数，训练 CE 权重限制在 `[0.5,2.0]`。
+## 4. 数据准备
 
-## 3. 数据准备
+先把服务器当前的 `metadata/{emotion}.jsonl` 转成显式绝对路径，并按情绪
+分层、SHA-256 确定性划分 95% train / 5% CV：
 
-以下命令依次完成 manifest、CosyVoice speech token、冻结 FSQ token、HuBERT/
-prosody/motion52 缓存和最终质量检查：
+```bash
+python -m tools.prepare_emovoice_speech_motion_manifest \
+  --dataset-root /mnt/data/share/wangkuang/datasets/EmoVoice-Face \
+  --output-dir data/emovoice_manifest \
+  --cv-ratio 0.05 --seed 1986
+```
+
+先用官方 CosyVoice2 tokenizer 生成 text/speech token。24 kHz EmoVoice WAV
+会显式重采样到 16 kHz：
+
+```bash
+python -m tools.tokenize_speech_motion_audio \
+  --onnx-path pretrained_models/CosyVoice2-0.5B/speech_tokenizer_v2.onnx \
+  --qwen-token-path pretrained_models/CosyVoice2-0.5B/CosyVoice-BlankEN \
+  --input data/emovoice_manifest/train.jsonl \
+  --output data/train.speech.jsonl \
+  --token-dir data/tokens/speech/train
+```
+
+用服务器现有 61D、vocab=1000 的因果 FSQ checkpoint 离线生成 motion token：
+
+```bash
+python -m tools.tokenize_emovoice_causal_fsq \
+  --input data/train.speech.jsonl \
+  --output data/train.tokenized.jsonl \
+  --token-dir data/tokens/motion/train \
+  --tokenizer-source /path/to/Face_Tokenizer-main \
+  --config /path/to/arkit_61d_causal_fsq.yaml \
+  --checkpoint /path/to/best.pt \
+  --input-dim 61
+```
+
+当前 EmoVoice 数据的后 9D 在全部 3,648,184 帧中恒为零；因此这个 checkpoint
+只能用于验证 52D 有效表情的 speech→motion 主链路。接入有效头眼数据后必须
+重训 tokenizer、生成新 contract 和全部 motion token，禁止混用旧 token。
+
+最终质量门：
+
+```bash
+python -m tools.prepare_speech_motion_stage1 \
+  --train-input data/train.tokenized.jsonl \
+  --cv-input data/val.tokenized.jsonl \
+  --motion-tokenizer-contract data/motion_tokenizer_contract.json \
+  --output-dir data/speech_motion_stage1
+```
+
+speech/motion 只允许差 0 或 1 帧并裁剪到公共长度；超过一帧即拒绝，不允许
+用未来帧填补。
+
+完整 EmoVoice 数据也可以使用可断点续跑脚本：
 
 ```bash
 DATASET_ROOT=/path/to/EmoVoice-Face \
@@ -81,97 +109,57 @@ PRETRAINED_MODEL_DIR=/path/to/CosyVoice2-0.5B \
 TOKENIZER_SOURCE=/path/to/Face_Tokenizer-main \
 TOKENIZER_CONFIG=/path/to/arkit_61d_causal_fsq.yaml \
 TOKENIZER_CHECKPOINT=/path/to/best.pt \
-HUBERT_BACKEND=torchaudio \
+EXTRA_PYTHONPATH=/path/to/isolate/tokenizer/dependencies \
 PYTHON_BIN=/path/to/python \
 bash examples/speech_motion/cosyvoice2/preprocess_emovoice.sh
 ```
 
-默认使用 `torchaudio.pipelines.HUBERT_BASE`（LS960），从 PyTorch 官方模型站缓存。
-如已有 Hugging Face 本地目录，可改用 `HUBERT_BACKEND=transformers` 并通过
-`HUBERT_MODEL` 指向该目录。HuBERT 只在离线阶段运行，特征以 float16 `.npy`
-缓存；训练过程不加载或更新 HuBERT。FSQ tokenizer 同样只参与离线 token 化和
-推理解码，不进入优化器。
+脚本固定使用官方 CosyVoice2 speech tokenizer、25 FPS 单层 FSQ（每帧一个
+motion token），最后执行严格的 0–1 帧对齐检查。已存在且通过词表/长度校验
+的 `.npy` token 会被复用。
 
-## 4. AR 训练
-
-总损失：
-
-```text
-weighted token CE
-+ 0.5 * 52D Huber
-+ 0.25 * velocity L1
-+ 0.1 * acceleration L1
-+ 0.05 * contextual audio-motion InfoNCE
-```
-
-Jaw 和 mouth 相关通道的 Huber 权重为 2；blink 不额外加权。前两 epoch 冻结
-Qwen/LoRA，只训练新模块；之后打开 rank-16 LoRA。epoch 16–19 对上一块使用
-两遍 forward，将预测历史概率从 5% 线性提高到 20%。
-
-从旧 epoch 19 迁移时必须重置训练 step/epoch；模型权重会迁移，旧优化器进度不会
-沿用：
+## 5. 训练
 
 ```bash
-PRETRAINED_MODEL_DIR=$PWD/pretrained_models/CosyVoice2-0.5B \
-PREPARED_DATA_DIR=$PWD/data/emovoice_stage1/prepared \
-CHECKPOINT=$PWD/exp/emovoice_speech_text_to_motion_stage1_run2/epoch_19_whole.pt \
-OUTPUT_DIR=$PWD/exp/emovoice_block_stage1 \
-NUM_GPUS=1 NUM_WORKERS=0 \
+export PRETRAINED_MODEL_DIR=$PWD/pretrained_models/CosyVoice2-0.5B
+export PREPARED_DATA_DIR=$PWD/data/speech_motion_stage1
+export OUTPUT_DIR=$PWD/exp/speech_motion_stage1
+NUM_GPUS=1 bash examples/speech_motion/cosyvoice2/run_local.sh
+```
+
+完整 EmoVoice 数据建议使用会保存代码 commit、数据质量报告和 tokenizer
+contract 的入口：
+
+```bash
+PRETRAINED_MODEL_DIR=/path/to/CosyVoice2-0.5B \
+PREPARED_DATA_DIR=/path/to/emovoice_stage1/prepared \
+OUTPUT_DIR=exp/emovoice_speech_text_to_motion_stage1 \
+PYTHON_BIN=/path/to/python \
 bash examples/speech_motion/cosyvoice2/train_emovoice.sh
 ```
 
-训练使用 AdamW、3% warmup、cosine decay、bf16、gradient clip 1.0。旧 checkpoint
-的 Qwen、LoRA、speech/motion embedding 和 motion head 会复用；query、音频融合、
-连续头与新同步头从头训练。
+当前 `train.list`/`cv.list` 各只引用一个 JSONL，因此默认
+`NUM_WORKERS=0`。官方 `DataList` 在 list entry 数少于 worker 数时会复制 entry；
+此处设置多 worker 会让同一个 epoch 重复读取完整 JSONL。只有先把 manifest
+切成不少于 worker 数的独立 shard 后，才可提高 `NUM_WORKERS`。
 
-## 5. 严格 AR 评估与 Refiner
+前 2 epoch 冻结 Qwen2 和完整 speech 路径，只训练 motion embedding/head、
+control 和 modality embedding；之后打开 Qwen2 rank-16 LoRA。speech tokenizer、
+speech embedding/head、FSQ tokenizer 始终冻结。
 
-先用严格 AR 生成 cache。评估工具读取真实 motion52，而不是只和 tokenizer 重建
-结果比较：
-
-```bash
-python -m tools.evaluate_speech_motion_generation \
-  --config examples/speech_motion/cosyvoice2/conf/stage1.yaml \
-  --checkpoint exp/emovoice_block_stage1/epoch_19_whole.pt \
-  --qwen-pretrain-path pretrained_models/CosyVoice2-0.5B/CosyVoice-BlankEN \
-  --manifest data/emovoice_stage1/prepared/cv.jsonl \
-  --token-stats-path data/emovoice_stage1/prepared/token_stats.json \
-  --tokenizer-source /path/to/Face_Tokenizer-main \
-  --tokenizer-config /path/to/arkit_61d_causal_fsq.yaml \
-  --tokenizer-checkpoint /path/to/best.pt \
-  --refiner-cache-dir exp/emovoice_block_stage1/refiner_cache \
-  --output exp/emovoice_block_stage1/strict_ar.json \
-  --limit 0
-```
-
-冻结 AR 后训练单步因果 TCN refiner：
-
-```bash
-python -m cosyvoice.bin.train_speech_motion_refiner \
-  --manifest exp/emovoice_block_stage1/refiner_cache/refiner_manifest.jsonl \
-  --output exp/emovoice_block_stage1/refiner.pt \
-  --steps 5000 --lr 2e-4
-```
-
-Refiner 输入 70% 严格 AR 解码结果、30% 真实 token 解码结果，只预测 52D residual。
-它不读取未来 decoded motion，也不修改 FSQ tokenizer。
-
-## 6. 推理接口
+## 6. 推理
 
 ```python
 runtime = SpeechTextToMotionRuntime(
     lm=model,
     text_tokenizer=text_tokenizer,
     speech_tokenizer=speech_tokenizer,
-    motion_tokenizer=frozen_fsq,
-    audio_feature_extractor=hubert_prosody_extractor,
-    motion_refiner=refiner,  # 未通过验证门时设为 None
+    motion_tokenizer=frozen_causal_fsq,
 )
-
 for chunk in runtime.generate_motion(wav, text, mode="stream"):
-    # motion_chunk: [N,52], timestamps: N / 25 seconds
     render(chunk["motion_chunk"], chunk["timestamps"])
 ```
 
-默认 greedy。`top_k=5, temperature=0.8` 仅作为消融，只有动作动态改善且 MAE
-退化不超过 5% 时才开放。后 9D 将在独立阶段使用真实头眼数据建模。
+输出每秒 25 帧。离线模式一次返回完整序列，流式接口按 25 帧分块；当前实现
+需要完整 WAV 完成 speech tokenization，真正在线增量 speech tokenizer 可在
+主链路验证后接入。

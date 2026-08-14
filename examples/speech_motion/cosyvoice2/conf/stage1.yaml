@@ -8,7 +8,6 @@ llm_output_size: 896
 qwen_pretrain_path: ''
 motion_vocab_size: 1000
 motion_tokenizer_contract: ''
-token_stats_path: ''
 
 llm: !new:cosyvoice.multimodal.speech_motion_lm.SpeechTextToMotionLM
     llm_input_size: !ref <llm_input_size>
@@ -16,20 +15,9 @@ llm: !new:cosyvoice.multimodal.speech_motion_lm.SpeechTextToMotionLM
     speech_token_size: 6561
     motion_vocab_size: !ref <motion_vocab_size>
     stage1_warmup_epochs: 2
-    block_size: 3
-    hubert_dim: 768
-    prosody_dim: 4
-    sync_weight: 0.05
-    sync_temperature: 0.07
-    continuous_weight: 0.5
-    velocity_weight: 0.25
-    acceleration_weight: 0.1
-    text_dropout: 0.3
-    history_motion_dropout: 0.0
-    predicted_history_start_epoch: 16
-    predicted_history_max_probability: 0.2
-    predicted_history_full_epoch: 20
-    token_stats_path: !ref <token_stats_path>
+    sync_weight: 0.1
+    sync_margin: 0.2
+    history_motion_dropout: 0.15
     new_module_lr: 1.0e-4
     lora_lr: 1.0e-5
     lora_rank: 16
@@ -45,14 +33,11 @@ hifigan: null
 
 speech_motion_opener: !name:cosyvoice.multimodal.speech_motion_processor.speech_motion_jsonl_opener
     motion_tokenizer_contract: !ref <motion_tokenizer_contract>
-    max_frames: 96
-    history_frames: 24
-    hubert_dim: 768
-    require_audio_features: true
+    max_frames: 750
 shuffle: !name:cosyvoice.dataset.processor.shuffle
     shuffle_size: 1000
 batch: !name:cosyvoice.multimodal.speech_motion_processor.speech_motion_batch
-    max_slots_in_batch: 6000
+    max_slots_in_batch: 12000
 padding: !name:cosyvoice.multimodal.speech_motion_processor.speech_motion_padding
 
 data_pipeline: [
@@ -67,14 +52,11 @@ train_conf:
     optim_conf:
         lr: 1.0e-5
         weight_decay: 0.01
-    scheduler: cosine
-    scheduler_conf:
-        max_steps: 17000
-        warmup_steps: 510
-        min_lr: 1.0e-6
+    scheduler: constantlr
+    scheduler_conf: {}
     max_epoch: 20
     early_stop_patience: 3
-    grad_clip: 1
+    grad_clip: 5
     accum_grad: 2
     log_interval: 20
     save_per_step: -1

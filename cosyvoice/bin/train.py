@@ -54,8 +54,6 @@ def get_args():
                         help='external coarse motion-token vocabulary size')
     parser.add_argument('--motion_tokenizer_contract', required=False,
                         help='offline motion tokenizer contract JSON')
-    parser.add_argument('--token_stats_path', required=False,
-                        help='per-token train counts used for balanced motion CE')
     parser.add_argument('--onnx_path', required=False, help='onnx path, which is required for online feature extraction')
     parser.add_argument('--checkpoint', help='checkpoint model')
     parser.add_argument('--model_dir', required=True, help='save model dir')
@@ -100,8 +98,6 @@ def get_args():
                         default=None,
                         type=int,
                         help='override train_conf.max_epoch for smoke/debug runs')
-    parser.add_argument('--reset_training_state', action='store_true', default=False,
-                        help='load model weights but restart optimizer step/epoch for an architecture migration')
     parser = deepspeed.add_config_arguments(parser)
     args = parser.parse_args()
     return args
@@ -130,8 +126,6 @@ def main():
             contract.require_compatible(args.motion_vocab_size)
         override_dict['motion_vocab_size'] = contract.vocab_size
         override_dict['motion_tokenizer_contract'] = args.motion_tokenizer_contract
-    if args.token_stats_path is not None:
-        override_dict['token_stats_path'] = args.token_stats_path
     with open(args.config, 'r') as f:
         configs = load_hyperpyyaml(f, overrides=override_dict)
     if gan is True:
@@ -168,8 +162,6 @@ def main():
                 start_step = state_dict['step']
             if 'epoch' in state_dict:
                 start_epoch = state_dict['epoch']
-            if args.reset_training_state:
-                start_step, start_epoch = 0, -1
         else:
             logging.warning('checkpoint {} do not exsist!'.format(args.checkpoint))
 

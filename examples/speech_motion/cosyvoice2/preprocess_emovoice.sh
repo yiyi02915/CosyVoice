@@ -11,9 +11,6 @@ RECIPE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${RECIPE_DIR}/../../.." && pwd)"
 WORK_DIR="${WORK_DIR:-${REPO_DIR}/data/emovoice_stage1}"
 NUM_THREADS="${NUM_THREADS:-8}"
-HUBERT_MODEL="${HUBERT_MODEL:-facebook/hubert-base-ls960}"
-HUBERT_BACKEND="${HUBERT_BACKEND:-torchaudio}"
-FEATURE_BATCH_SIZE="${FEATURE_BATCH_SIZE:-8}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 EXTRA_PYTHONPATH="${EXTRA_PYTHONPATH:-}"
 
@@ -50,20 +47,9 @@ for split in train cv; do
     --device cuda
 done
 
-for split in train cv; do
-  "${PYTHON_BIN}" -m tools.extract_speech_motion_features \
-    --input "${WORK_DIR}/motion/${split}.jsonl" \
-    --output "${WORK_DIR}/features/${split}.jsonl" \
-    --feature-dir "${WORK_DIR}/features/${split}" \
-    --hubert-backend "${HUBERT_BACKEND}" \
-    --hubert-model "${HUBERT_MODEL}" \
-    --batch-size "${FEATURE_BATCH_SIZE}" \
-    --device cuda
-done
-
 "${PYTHON_BIN}" -m tools.prepare_speech_motion_stage1 \
-  --train-input "${WORK_DIR}/features/train.jsonl" \
-  --cv-input "${WORK_DIR}/features/cv.jsonl" \
+  --train-input "${WORK_DIR}/motion/train.jsonl" \
+  --cv-input "${WORK_DIR}/motion/cv.jsonl" \
   --motion-tokenizer-contract "${WORK_DIR}/motion/motion_tokenizer_contract.json" \
   --output-dir "${WORK_DIR}/prepared" \
   --max-frames 750

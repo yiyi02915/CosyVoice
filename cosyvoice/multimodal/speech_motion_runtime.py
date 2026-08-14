@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Sequence
 
 import torch
 
 from cosyvoice.multimodal.motion_tokenizer import MotionTokenizer
 from cosyvoice.multimodal.speech_motion_lm import SpeechTextToMotionLM
-from cosyvoice.multimodal.motion_refiner import CausalMotionRefiner
 
 
 class SpeechTextToMotionRuntime:
@@ -20,8 +19,6 @@ class SpeechTextToMotionRuntime:
         text_tokenizer: Callable[[str], Any],
         speech_tokenizer: Callable[[torch.Tensor], Any],
         motion_tokenizer: MotionTokenizer,
-        audio_feature_extractor: Optional[Callable[[torch.Tensor, int], Dict[str, Any]]] = None,
-        motion_refiner: Optional[CausalMotionRefiner] = None,
         frame_rate: int = 25,
     ) -> None:
         if not hasattr(motion_tokenizer, "decode_tokens"):
@@ -39,10 +36,7 @@ class SpeechTextToMotionRuntime:
         self.text_tokenizer = text_tokenizer
         self.speech_tokenizer = speech_tokenizer
         self.motion_tokenizer = motion_tokenizer
-        self.audio_feature_extractor = audio_feature_extractor
-        self.motion_refiner = motion_refiner
         self.frame_rate = int(frame_rate)
-        self.algorithmic_lookahead_ms = 80
 
     @staticmethod
     def _token_vector(value: Any, name: str) -> torch.Tensor:
@@ -74,34 +68,15 @@ class SpeechTextToMotionRuntime:
         speech_token = self._token_vector(
             self.speech_tokenizer(speech), "speech"
         )
-        if self.audio_feature_extractor is None:
-            raise RuntimeError(
-                "block Stage 1 inference requires a HuBERT/prosody audio_feature_extractor"
-            )
-        features = self.audio_feature_extractor(speech, int(speech_token.numel()))
-        hubert = torch.as_tensor(features["hubert_feature"], dtype=torch.float32)
-        prosody = torch.as_tensor(features["prosody"], dtype=torch.float32)
-        motion_token, query_hidden = self.lm.generate_motion_tokens(
+        motion_token = self.lm.generate_motion_tokens(
             text_token=text_token,
             speech_token=speech_token,
-            hubert_feature=hubert,
-            prosody=prosody,
             temperature=temperature,
             top_k=top_k,
-            return_hidden=True,
         )
         decoded = self.motion_tokenizer.decode_tokens(
             motion_token.unsqueeze(0).to(self.motion_tokenizer.device)
-        )[0, :, :52]
-        if self.motion_refiner is not None:
-            device = next(self.motion_refiner.parameters()).device
-            decoded = self.motion_refiner(
-                decoded.unsqueeze(0).to(device),
-                hubert.unsqueeze(0).to(device),
-                prosody.unsqueeze(0).to(device),
-                query_hidden.unsqueeze(0).to(device),
-            )[0]
-        decoded = decoded.cpu()
+        )[0].cpu()
         step = decoded.size(0) if mode == "offline" else int(chunk_frames)
         for start in range(0, decoded.size(0), step):
             end = min(start + step, decoded.size(0))

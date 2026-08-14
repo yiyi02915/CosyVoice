@@ -14,15 +14,12 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import torch
-import numpy as np
 from hyperpyyaml import load_hyperpyyaml
 
 from cosyvoice.multimodal.motion_tokenizer import (
     CausalFSQMotionTokenizerAdapter,
 )
 from tools.tokenize_emovoice_causal_fsq import build_model_factory
-from cosyvoice.multimodal.motion_refiner import CausalMotionRefiner
-from cosyvoice.multimodal.speech_motion_processor import _load_float_matrix, _load_int_array
 
 
 def load_records(path: Path, limit: int) -> List[Dict[str, Any]]:
@@ -48,9 +45,6 @@ def main() -> None:
     parser.add_argument("--motion-input-dim", type=int, default=61)
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--token-stats-path", default="")
-    parser.add_argument("--refiner-checkpoint", default="")
-    parser.add_argument("--refiner-cache-dir", default="")
     args = parser.parse_args()
 
     device = torch.device(
@@ -62,7 +56,6 @@ def main() -> None:
             overrides={
                 "qwen_pretrain_path": args.qwen_pretrain_path,
                 "motion_vocab_size": args.motion_vocab_size,
-                "token_stats_path": args.token_stats_path,
             },
         )
     model = config["llm"]
@@ -70,11 +63,6 @@ def main() -> None:
     model.load_state_dict(state, strict=False)
     model.enable_lora_for_inference()
     model.to(device).eval()
-    refiner = None
-    if args.refiner_checkpoint:
-        refiner = CausalMotionRefiner(qwen_dim=model.llm_output_size).to(device)
-        refiner.load_state_dict(torch.load(args.refiner_checkpoint, map_location="cpu"))
-        refiner.eval()
 
     tokenizer = CausalFSQMotionTokenizerAdapter.from_paths(
         args.tokenizer_config,
@@ -99,82 +87,50 @@ def main() -> None:
         "velocity_values": 0,
     }
     samples = []
-    cache_records = []
-    cache_dir = Path(args.refiner_cache_dir).resolve() if args.refiner_cache_dir else None
-    if cache_dir is not None:
-        cache_dir.mkdir(parents=True, exist_ok=True)
     records = load_records(Path(args.manifest), args.limit)
-    manifest_root = Path(args.manifest).resolve().parent
     with torch.inference_mode():
         for record in records:
-            reference_token = torch.tensor(
-                _load_int_array(record["motion_token"], manifest_root, "motion_token"),
-                device=device, dtype=torch.long,
-            )
-            speech_token = torch.tensor(
-                _load_int_array(record["speech_token"], manifest_root, "speech_token"),
-                device=device, dtype=torch.long,
-            )
+            reference_token = torch.as_tensor(
+                record["motion_token"], device=device, dtype=torch.long
+            ).reshape(-1)
+            speech_token = torch.as_tensor(
+                record["speech_token"], device=device, dtype=torch.long
+            ).reshape(-1)
             if reference_token.numel() != speech_token.numel():
                 raise ValueError(
                     f"{record.get('id')} speech/motion length mismatch: "
                     f"{speech_token.numel()} != {reference_token.numel()}"
                 )
-            hubert = torch.from_numpy(
-                _load_float_matrix(record["hubert_feature"], manifest_root, "hubert_feature")
-            ).to(device)
-            prosody = torch.from_numpy(
-                _load_float_matrix(record["prosody"], manifest_root, "prosody")
-            ).to(device)
-            target_motion = torch.from_numpy(
-                _load_float_matrix(record["motion_52"], manifest_root, "motion_52")[:, :52]
-            ).to(device)
-            common = min(reference_token.numel(), hubert.size(0), prosody.size(0), target_motion.size(0))
-            reference_token, speech_token = reference_token[:common], speech_token[:common]
-            hubert, prosody, target_motion = hubert[:common], prosody[:common], target_motion[:common]
-            predicted_token, query_hidden = model.generate_motion_tokens(
+            predicted_token = model.generate_motion_tokens(
                 text_token=record["text_token"],
                 speech_token=speech_token,
-                hubert_feature=hubert,
-                prosody=prosody,
-                return_hidden=True,
             )
             if predicted_token.shape != reference_token.shape:
                 raise ValueError(
                     f"{record.get('id')} generated {predicted_token.numel()} tokens "
                     f"for {reference_token.numel()} speech frames"
                 )
-            predicted_motion_full = tokenizer.decode_tokens(
+            predicted_motion = tokenizer.decode_tokens(
                 predicted_token.unsqueeze(0)
             )[0]
-            reference_motion_full = tokenizer.decode_tokens(
+            reference_motion = tokenizer.decode_tokens(
                 reference_token.unsqueeze(0)
             )[0]
-            predicted_motion = predicted_motion_full[:, :52]
-            reference_motion = reference_motion_full[:, :52]
-            refined_motion = (
-                refiner(
-                    predicted_motion.unsqueeze(0), hubert.unsqueeze(0),
-                    prosody.unsqueeze(0), query_hidden.unsqueeze(0),
-                )[0]
-                if refiner is not None else predicted_motion
-            )
             if (
                 predicted_motion.shape != reference_motion.shape
                 or predicted_motion.ndim != 2
-                or predicted_motion.size(-1) != 52
+                or predicted_motion.size(-1) != args.motion_input_dim
                 or not torch.isfinite(predicted_motion).all()
             ):
                 raise ValueError(f"{record.get('id')} produced invalid decoded motion")
 
             frames = int(reference_token.numel())
             correct = int((predicted_token == reference_token).sum().item())
-            absolute = (refined_motion - target_motion).abs()
-            tokenizer_absolute = (reference_motion - target_motion).abs()
+            absolute = (predicted_motion - reference_motion).abs()
             velocity = (
-                refined_motion[1:] - refined_motion[:-1]
-                - target_motion[1:]
-                + target_motion[:-1]
+                predicted_motion[1:] - predicted_motion[:-1]
+                - reference_motion[1:]
+                + reference_motion[:-1]
             ).abs()
             totals["frames"] += frames
             totals["correct_tokens"] += correct
@@ -189,24 +145,8 @@ def main() -> None:
                     "token_accuracy": correct / frames,
                     "decoded_motion_mae": float(absolute.mean().item()),
                     "decoded_velocity_mae": float(velocity.mean().item()),
-                    "tokenizer_reconstruction_mae": float(tokenizer_absolute.mean().item()),
                 }
             )
-            if cache_dir is not None:
-                stem = f"{len(cache_records):06d}"
-                paths = {}
-                for name, value in {
-                    "predicted_motion_52": predicted_motion,
-                    "teacher_motion_52": reference_motion,
-                    "motion_52": target_motion,
-                    "hubert_feature": hubert,
-                    "prosody": prosody,
-                    "qwen_hidden": query_hidden,
-                }.items():
-                    path = cache_dir / f"{stem}.{name}.npy"
-                    np.save(path, value.detach().cpu().float().numpy(), allow_pickle=False)
-                    paths[name] = str(path)
-                cache_records.append({"id": record.get("id", stem), **paths})
 
     if totals["frames"] <= 0:
         raise ValueError("evaluation manifest produced no motion frames")
@@ -216,7 +156,7 @@ def main() -> None:
         "records": len(records),
         "motion_frames": totals["frames"],
         "frame_rate": 25,
-        "motion_dimension": 52,
+        "motion_dimension": args.motion_input_dim,
         "autoregressive_token_accuracy": (
             totals["correct_tokens"] / totals["frames"]
         ),
@@ -226,17 +166,13 @@ def main() -> None:
         "decoded_velocity_mae": (
             totals["velocity_error"] / max(totals["velocity_values"], 1)
         ),
-        "finite_52d_output": True,
+        "finite_61d_output": True,
         "one_motion_frame_per_speech_token": True,
         "samples": samples,
     }
     output = Path(args.output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    if cache_dir is not None:
-        with (cache_dir / "refiner_manifest.jsonl").open("w", encoding="utf-8") as stream:
-            for record in cache_records:
-                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

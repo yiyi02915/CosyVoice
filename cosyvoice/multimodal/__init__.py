@@ -8,7 +8,6 @@ from cosyvoice.multimodal.motion_tokenizer import (
     PrecomputedMotionTokenProvider,
 )
 from cosyvoice.multimodal.speech_motion_lm import SpeechTextToMotionLM
-from cosyvoice.multimodal.motion_refiner import CausalMotionRefiner
 from cosyvoice.multimodal.speech_motion_runtime import (
     SpeechTextToMotionRuntime,
     generate_speech_text_to_motion,
@@ -21,7 +20,6 @@ __all__ = [
     "MotionTokenizerContract",
     "PrecomputedMotionTokenProvider",
     "SpeechTextToMotionLM",
-    "CausalMotionRefiner",
     "SpeechTextToMotionRuntime",
     "generate_speech_text_to_motion",
 ]
